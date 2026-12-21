@@ -1,0 +1,172 @@
+name: fork release
+
+# eli0shin/xtool's own release (FORK.md): a prebuilt Linux xtool that runs without FUSE.
+#
+# A tag <upstream version>-eli.<n> (e.g. 2.0.0-beta.5-eli.1) builds xtool with upstream's Linux
+# build (Linux/build.sh in the Dockerfile's dev image, as release.yml does), unpacks the AppImage
+# into a tarball, publishes it with its SHA-256 as a GitHub Release, then downloads the published
+# tarball on a fresh runner, checks it against its SHA-256 and runs `xtool --version`.
+# Pull requests build and check the tarball without publishing it.
+
+on:
+  push:
+    tags:
+      - "*-eli.*"
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  XTL_CI: "1"
+
+jobs:
+  build:
+    if: github.repository == 'eli0shin/xtool'
+    strategy:
+      fail-fast: false
+      matrix:
+        host:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.host.runner }}
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0 # the upstream tag the release is based on
+          persist-credentials: false
+      - name: Version
+        id: version
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+        run: |
+          if [[ $REF_TYPE == tag ]]; then
+            [[ $REF_NAME =~ ^(.+)-eli\.[0-9]+$ ]] || { echo "::error::$REF_NAME isn't <upstream version>-eli.<n>"; exit 1; }
+            upstream=${BASH_REMATCH[1]}
+            git rev-parse -q --verify "refs/tags/$upstream" > /dev/null ||
+              { echo "::error::no upstream tag $upstream in this repository: push it first (FORK.md)"; exit 1; }
+            git merge-base --is-ancestor "$upstream" HEAD ||
+              { echo "::error::$REF_NAME doesn't contain upstream's $upstream"; exit 1; }
+            version=$REF_NAME
+          else
+            version=dev-${SHA::12}
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Build
+        env:
+          XTOOL_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          docker compose run --build \
+            -e XTOOL_VERSION="$XTOOL_VERSION" \
+            -e XTL_CI=1 \
+            --rm xtool Linux/build.sh
+      - name: Package
+        id: package
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          ARCH: ${{ matrix.host.arch }}
+        run: |
+          # The AppImage unpacked (--appimage-extract needs no FUSE): xtool/AppRun is xtool.
+          out=$RUNNER_TEMP/out
+          name=xtool-$VERSION-linux-$ARCH.tar.gz
+          mkdir -p "$RUNNER_TEMP/unpack" "$out"
+          cd "$RUNNER_TEMP/unpack"
+          "$GITHUB_WORKSPACE/Linux/packages/xtool-$ARCH.AppImage" --appimage-extract > /dev/null
+          mv squashfs-root xtool
+          tar -czf "$out/$name" xtool
+          cd "$out"
+          sha256sum "$name" > "$name.sha256"
+          cat "$name.sha256"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+      - name: Check
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          NAME: ${{ steps.package.outputs.name }}
+        run: |
+          mkdir "$RUNNER_TEMP/check"
+          tar -xzf "$RUNNER_TEMP/out/$NAME" -C "$RUNNER_TEMP/check"
+          reported=$("$RUNNER_TEMP/check/xtool/AppRun" --version)
+          echo "$reported"
+          grep -Fq "$VERSION" <<< "$reported" || { echo "::error::xtool --version doesn't say $VERSION"; exit 1; }
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: xtool-${{ matrix.host.arch }}
+          path: |
+            ${{ runner.temp }}/out/${{ steps.package.outputs.name }}
+            ${{ runner.temp }}/out/${{ steps.package.outputs.name }}.sha256
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: github.repository == 'eli0shin/xtool' && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Download artifact
+        uses: actions/download-artifact@v8
+        with:
+          pattern: xtool-*
+          path: output
+          merge-multiple: true
+      - name: Create and publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          upstream=${TAG%-eli.*}
+          {
+            echo "xtool $upstream (xtool-org/xtool) with eli0shin/xtool's changes, built for Linux. See FORK.md."
+            echo
+            echo "Changes on top of $upstream:"
+            echo
+            # No #<n>: in a fork, GitHub links it to the upstream repository's issues.
+            git log --no-merges --format='- %s' "$upstream..$TAG" | sed 's/#\([0-9]\)/\1/g'
+            echo
+            echo "Each \`xtool-$TAG-linux-<arch>.tar.gz\` holds \`xtool/\`, the unpacked AppImage, which needs no FUSE:"
+            echo "run \`xtool/AppRun\`. Check it with \`sha256sum -c xtool-$TAG-linux-<arch>.tar.gz.sha256\`."
+          } > "$RUNNER_TEMP/notes.md"
+          cat "$RUNNER_TEMP/notes.md"
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --latest \
+            --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md" output/*
+
+  verify:
+    needs: publish
+    if: github.repository == 'eli0shin/xtool' && github.ref_type == 'tag'
+    strategy:
+      fail-fast: false
+      matrix:
+        host:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.host.runner }}
+    steps:
+      - name: Download the published xtool
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          ARCH: ${{ matrix.host.arch }}
+        run: |
+          # No checkout: what's checked is what the release serves.
+          name=xtool-$TAG-linux-$ARCH.tar.gz
+          mkdir "$RUNNER_TEMP/download" && cd "$RUNNER_TEMP/download"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$name" --pattern "$name.sha256"
+          sha256sum -c "$name.sha256"
+          tar -xzf "$name"
+          reported=$(./xtool/AppRun --version)
+          echo "$reported"
+          grep -Fq "$TAG" <<< "$reported" || { echo "::error::xtool --version doesn't say $TAG"; exit 1; }
