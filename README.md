@@ -1,5 +1,9 @@
 # xtool
 
+> [!NOTE]
+>
+> This is eli0shin/xtool, a fork that publishes a patched prebuilt Linux xtool: see [FORK.md](FORK.md).
+
 Cross-platform Xcode replacement. Build and deploy iOS apps with SwiftPM on Linux, Windows, and macOS.
 
 > [!IMPORTANT]
