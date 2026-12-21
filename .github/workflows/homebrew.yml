@@ -5,6 +5,7 @@ on:
 jobs:
   # When a release is published, update the Homebrew tap
   update-tap:
+    if: github.repository == 'xtool-org/xtool' # upstream's only: forks don't run it (FORK.md)
     runs-on: ubuntu-24.04
     steps:
       - name: Trigger homebrew-tap update

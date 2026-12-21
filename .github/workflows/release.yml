@@ -8,6 +8,7 @@ env:
 
 jobs:
   build-linux:
+    if: github.repository == 'xtool-org/xtool' # upstream's only: forks don't run it (FORK.md)
     strategy:
       fail-fast: false
       matrix:
@@ -36,6 +37,7 @@ jobs:
             Linux/packages/xtool-${{ matrix.host.arch }}.AppImage
             Linux/packages/xtool-${{ matrix.host.arch }}.AppImage.zsync
   build-mac:
+    if: github.repository == 'xtool-org/xtool' # upstream's only: forks don't run it (FORK.md)
     runs-on: xcode-27
     permissions:
       contents: write
@@ -68,6 +70,7 @@ jobs:
             macOS/Build/Output/xtool.app.zip
             macOS/Build/Output/xtool.app.dSYM.zip
   release:
+    if: github.repository == 'xtool-org/xtool' # upstream's only: forks don't run it (FORK.md)
     needs: [build-linux, build-mac]
     runs-on: ubuntu-24.04
     permissions:
@@ -92,6 +95,7 @@ jobs:
           gh release create "$TAG" "${FLAGS[@]}" --title "v$TAG"
           gh release upload "$TAG" output/**/*.{AppImage,AppImage.zsync,app.zip,app.dSYM.zip}
   docker:
+    if: github.repository == 'xtool-org/xtool' # upstream's only: forks don't run it (FORK.md)
     uses: docker/github-builder/.github/workflows/build.yml@v1
     permissions:
       contents: read # to fetch the repository content

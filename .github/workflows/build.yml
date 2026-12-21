@@ -27,6 +27,7 @@ jobs:
           docker compose run --build -e XTL_CI=1 xtool bash -c \
             "swift build --product xtool && .build/debug/xtool --help && swift test"
   build-macos:
+    if: github.repository == 'xtool-org/xtool' # upstream's only: forks don't run it (FORK.md)
     runs-on: xcode-27
     steps:
       - name: Checkout
@@ -39,6 +40,7 @@ jobs:
         run: |
           swift test
   build-ios:
+    if: github.repository == 'xtool-org/xtool' # upstream's only: forks don't run it (FORK.md)
     runs-on: xcode-27
     steps:
       - name: Checkout
