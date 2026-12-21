@@ -64,6 +64,20 @@ struct XcodeBuildDescriber {
         var pif = pif
         #if !os(macOS)
         pif.workspace.projects = pif.workspace.projects.map { $0.withoutRelocatableLinkage() }
+        // As SwiftPMBuildDescriber does: with object libraries in place of relocatable objects, a
+        // package product's static archive has nothing to archive (Libtool: "LinkFileList is
+        // empty"), so let the app's link expand the product's libraries instead.
+        pif.workspace.projects = pif.workspace.projects.map { project in
+            var project = project
+            project.targets = project.targets.map { base in
+                guard case var .target(target) = base, target.id.value.hasPrefix("PACKAGE-PRODUCT:"),
+                      target.productType == .staticArchive
+                else { return base }
+                target.productType = .packageProduct
+                return .target(target)
+            }
+            return project
+        }
         #endif
         let projectIndex = try pif.workspace.projects.indices.first
             .orThrow(Console.Error("Xcode workspace contains no projects."))
