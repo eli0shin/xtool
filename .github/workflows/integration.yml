@@ -8,6 +8,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   integration-test-linux:
+    if: github.repository == 'xtool-org/xtool' # upstream's only: forks don't run it (FORK.md)
     # https://github.com/xtool-org/mac-actions-runner
     runs-on: ubuntu-on-macos
     steps:
