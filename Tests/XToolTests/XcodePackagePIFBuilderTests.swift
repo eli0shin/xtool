@@ -55,8 +55,77 @@ struct XcodePackagePIFBuilderTests {
     ) throws {
         let dependencies = try XcodePackagePIFBuilder.dependencies(references: [remote(constraint)])
         expectNoDifference(dependencies, [
-            .init(location: .remote(url: "https://example.com/Library.git", requirement: expected), traits: []),
+            .init(location: .remote(url: "https://example.com/Library.git", requirement: expected), traits: nil),
         ])
+    }
+
+    @Test func onlyAnExplicitlyEmptyListTurnsOffDefaultTraits() throws {
+        func traits(_ references: [XcodePIFBuilder.PackageReference]) throws -> Set<String>? {
+            let dependencies = try XcodePackagePIFBuilder.dependencies(references: references)
+            #expect(dependencies.count == 1)
+            return dependencies[0].traits
+        }
+        let unlisted = remote(.version("1.2.3"))
+        var empty = unlisted
+        empty.disablesTraits = true
+        let listed = XcodePIFBuilder.PackageReference(sourceRoot: unlisted.sourceRoot, package: .init(
+            location: unlisted.package.location, traits: ["A"]
+        ))
+        #expect(try traits([unlisted]) == nil)
+        #expect(try traits([empty])?.isEmpty == true)
+        #expect(try traits([listed]) == ["A"])
+        for references in [[unlisted, empty], [empty, unlisted]] { #expect(try traits(references)?.isEmpty == true) }
+        for references in [[unlisted, listed], [listed, unlisted]] { #expect(try traits(references) == ["A"]) }
+        #expect(throws: Console.Error.self) { try traits([empty, listed]) }
+
+        // Xcode always enables the defaults of packages in the navigator.
+        var local = XcodePIFBuilder.PackageReference(
+            sourceRoot: URL(filePath: "/tmp", directoryHint: .isDirectory),
+            package: .init(location: .local(.init(path: "Library")), traits: []), disablesTraits: true
+        )
+        #expect(try traits([local])?.isEmpty == true)
+        let nested = local
+        local.isRoot = true
+        #expect(try traits([nested, local]) == ["default"])
+    }
+
+    @Test func readsAndPreservesExplicitlyEmptyTraits() throws {
+        let temporary = try TemporaryDirectory(name: "EmptyTraits")
+        var project = try XcodeProject(url: fixtureURL("Projects").appending(path: "Packages.xcodeproj"))
+            .withURL(temporary.url.appending(path: "App.xcodeproj")).withFormat(.pbxproj)
+        let version = XCSchema.SwiftPackageVersionConstraint.version("1.2.3")
+        func package(_ name: String, traits: [String] = []) -> XCSchema.SwiftPackage {
+            .init(location: .remote(.init(
+                repositoryURL: "https://example.com/\(name).git", versionConstraint: version
+            )), traits: traits)
+        }
+        var target = project.project.targets[0].commonProperties
+        target.packageProductTargetMembers = []
+        project.project.targets = [.native(target)]
+        project.project.packages += [
+            package("Empty"), package("Listed", traits: ["A"]), package("Unlisted"),
+            .init(location: .local(.init(path: "EmptyLocal")), traits: []),
+        ]
+        project.packagesWithoutTraits = ["https://example.com/Empty.git", "EmptyLocal"]
+        try project.write()
+
+        let contents = try String(contentsOf: project.url.appending(path: "project.pbxproj"), encoding: .utf8)
+        #expect(contents.matches(of: /traits = \(\s*\);/).count == 2)
+        let loaded = try XcodeProject(url: project.url)
+        expectNoDifference(loaded.packagesWithoutTraits, project.packagesWithoutTraits)
+        let references = try XcodePIFBuilder(project: loaded).packageReferences
+        let dependencies = try XcodePackagePIFBuilder.dependencies(references: references)
+        let traits = Dictionary(uniqueKeysWithValues: dependencies.map { dependency in
+            switch dependency.location {
+            case .local(let path): (URL(filePath: path).lastPathComponent, dependency.traits)
+            case .remote(let url, _): (URL(filePath: url).lastPathComponent, dependency.traits)
+            }
+        })
+        expectNoDifference(traits, [
+            "Empty.git": [], "EmptyLocal": [], "Listed.git": ["A"], "LocalPackage": nil, "Unlisted.git": nil,
+        ])
+        // The xcproj format can't say this.
+        #expect(throws: XcodeProject.Errors.self) { try loaded.withFormat(.xcproj).write() }
     }
 
     @Test func deduplicatesReferencesAndResolvesLocalPaths() throws {
@@ -77,6 +146,49 @@ struct XcodePackagePIFBuilderTests {
             try XcodePackagePIFBuilder.dependencies(references: [remote, self.remote(.branch("main"))])
         }
         #expect(throws: Console.Error.self) { try XcodePackagePIFBuilder.dependencies(references: [self.remote(nil)]) }
+    }
+
+    @Test(.dependencies { $0.out.write = { _, _, _ in } }, arguments: [
+        (nil, ["Extra"]), ([], []), (["Other"], ["Other"]), (["default", "Other"], ["Extra", "Other"]),
+    ] as [(Set<String>?, Set<String>)])
+    func resolvesDependenciesWithOnlyTheirEnabledTraits(traits: Set<String>?, expected: Set<String>) async throws {
+        let temporary = try TemporaryDirectory(name: "Traits")
+        let library = temporary.url.appending(path: "Library")
+        for target in ["Library", "Extra", "Other"] {
+            let sources = library.appending(path: "Sources/\(target)")
+            try FileManager.default.createDirectory(at: sources, withIntermediateDirectories: true)
+            try Data().write(to: sources.appending(path: "\(target).swift"))
+        }
+        try Data("""
+        // swift-tools-version: 6.1
+        import PackageDescription
+        let package = Package(
+            name: "Library",
+            products: [.library(name: "Library", targets: ["Library"])],
+            traits: [.default(enabledTraits: ["Extra"]), "Extra", "Other"],
+            targets: [
+                .target(name: "Library", dependencies: [
+                    .target(name: "Extra", condition: .when(traits: ["Extra"])),
+                    .target(name: "Other", condition: .when(traits: ["Other"])),
+                ]),
+                .target(name: "Extra"),
+                .target(name: "Other"),
+            ]
+        )
+        """.utf8).write(to: library.appending(path: "Package.swift"))
+        let pif = try await SwiftPMPIFDumper().dump(
+            dependencies: [.init(location: .local(path: library.path), traits: traits)],
+            scratchDirectory: temporary.url.appending(path: "SourcePackages"),
+            resolvedFile: temporary.url.appending(path: "Package.resolved"),
+            configurationDirectory: temporary.url.appending(path: "configuration"),
+            xcode: XcodePackageIntegration(rootPackagePaths: [], deviceFamilies: [], versionMaps: [:])
+        )
+        let targets = pif.workspace.projects.flatMap(\.targets)
+        let target = try #require(targets.first { $0.id.value.hasPrefix("PACKAGE-TARGET:") && $0.common.name == "Library" })
+        let dependencies = target.common.dependencies.compactMap { dependency in
+            targets.first { $0.id == dependency.targetId }?.common.name
+        }
+        expectNoDifference(Set(dependencies), expected)
     }
 
     // TODO: needs an installed Darwin SDK on Linux

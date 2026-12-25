@@ -23,17 +23,17 @@ package struct SwiftPMDependency: Hashable, Sendable {
     }
 
     package var location: Location
-    /// The enabled traits. If empty, the package's default traits are enabled.
-    package var traits: Set<String>
+    /// The enabled traits. If nil, the package's default traits are enabled; if empty, none are.
+    package var traits: Set<String>?
 
-    package init(location: Location, traits: Set<String>) {
+    package init(location: Location, traits: Set<String>?) {
         self.location = location
         self.traits = traits
     }
 
     func packageDependency() throws -> PackageDependency {
         // like PackageDescription, enable the default traits unless others are specified.
-        let traits = Set((self.traits.isEmpty ? ["default"] : self.traits).map {
+        let traits = Set((self.traits ?? ["default"]).map {
             PackageDependency.Trait(stringLiteral: $0)
         })
         switch location {
