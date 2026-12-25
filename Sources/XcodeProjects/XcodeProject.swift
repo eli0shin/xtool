@@ -21,6 +21,16 @@ public struct XcodeProject: Equatable, Sendable {
     public var url: URL
     /// For pbxproj projects, an explicit source root.
     public var projectDirPath = ""
+    /// For pbxproj projects, the URLs and paths of packages with an explicitly empty list of traits.
+    ///
+    /// In a pbxproj, a package without a list gets its default traits, and one with an empty list gets
+    /// none. The xcproj format, and so ``XCSchema``, treats both as the defaults.
+    public var packagesWithoutTraits: Set<String> = []
+
+    /// Whether the project turns off all of the package's traits, including its defaults.
+    public func disablesTraits(of package: XCSchema.SwiftPackage) -> Bool {
+        package.traits.isEmpty && packagesWithoutTraits.contains(package.location.reference)
+    }
 
     public var sourceRoot: URL {
         if projectDirPath.isEmpty {
@@ -61,7 +71,9 @@ public struct XcodeProject: Equatable, Sendable {
             let data = try Data(contentsOf: pbxprojURL)
             let pbxproj = try PBXProj(data: data)
             self.project = try XCSchema.Project(jsonRepresentation: pbxproj.xcprojData())
-            self.projectDirPath = try pbxproj.rootProject()?.projectDirPath ?? ""
+            let rootProject = try pbxproj.rootProject()
+            self.projectDirPath = rootProject?.projectDirPath ?? ""
+            self.packagesWithoutTraits = rootProject?.packagesWithoutTraits ?? []
             self.format = .pbxproj
         } else {
             throw Errors.missingProjectFile(url.path)
@@ -91,10 +103,14 @@ public struct XcodeProject: Equatable, Sendable {
             try project.pbxprojRepresentation(
                 name: url.deletingPathExtension().lastPathComponent,
                 projectDirPath: projectDirPath,
+                packagesWithoutTraits: packagesWithoutTraits,
             ).write(to: url.appendingPathComponent("project.pbxproj"))
         case .xcproj:
             guard projectDirPath.isEmpty else {
                 throw Errors.xcprojWithExplicitSourceRoot
+            }
+            guard !project.packages.contains(where: disablesTraits) else {
+                throw Errors.xcprojWithPackageWithoutTraits
             }
             try project
                 .jsonRepresentation()
@@ -109,5 +125,6 @@ public struct XcodeProject: Equatable, Sendable {
         case notAnXcodeproj(String)
         case missingProjectFile(String)
         case xcprojWithExplicitSourceRoot
+        case xcprojWithPackageWithoutTraits
     }
 }

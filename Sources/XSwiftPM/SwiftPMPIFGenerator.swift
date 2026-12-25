@@ -71,8 +71,19 @@ package struct SwiftPMPIFGenerator: Sendable {
             sharedSecurityDirectory: fileSystem.swiftPMSecurityDirectory,
             sharedCacheDirectory: fileSystem.swiftPMCacheDirectory
         )
+        let packageDependencies = try dependencies.map { try $0.packageDependency() }
+        // SwiftPM only applies the traits of dependencies declared by a manifest, so without
+        // a root package we have to register them ourselves.
+        var enabledTraits = EnabledTraitsMap()
+        for (dependency, packageDependency) in zip(dependencies, packageDependencies) {
+            guard let traits = dependency.traits else { continue }
+            enabledTraits[packageDependency.identity] = EnabledTraits(
+                traits.sorted(), setBy: .package(.init(identity: "Xcode project"))
+            )
+        }
         return try await generatePIF(
-            rootInput: PackageGraphRootInput(packages: [], dependencies: dependencies.map { try $0.packageDependency() }),
+            rootInput: PackageGraphRootInput(packages: [], dependencies: packageDependencies),
+            enabledTraits: enabledTraits,
             location: location,
             xcode: xcode
         )
@@ -80,6 +91,7 @@ package struct SwiftPMPIFGenerator: Sendable {
 
     private func generatePIF(
         rootInput: PackageGraphRootInput,
+        enabledTraits: EnabledTraitsMap = EnabledTraitsMap(),
         location: Workspace.Location,
         xcode: XcodePackageIntegration? = nil
     ) async throws -> Data {
@@ -119,7 +131,9 @@ package struct SwiftPMPIFGenerator: Sendable {
 
         // the workspace only holds a weak reference to its delegate
         let workspaceDelegate = WorkspaceOutputDelegate()
-        let graph = try await context.makeWorkspace(delegate: workspaceDelegate).loadPackageGraph(
+        let workspace = try context.makeWorkspace(delegate: workspaceDelegate)
+        workspace.enabledTraitsMap = enabledTraits
+        let graph = try await workspace.loadPackageGraph(
             rootInput: rootInput,
             observabilityScope: scope
         )

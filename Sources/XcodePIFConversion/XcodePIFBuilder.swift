@@ -69,13 +69,18 @@ public struct XcodePIFBuilder: Sendable {
     public struct PackageReference: Sendable {
         public let sourceRoot: URL
         public let package: XCSchema.SwiftPackage
+        /// Whether the project turns off all of the package's traits, including its defaults.
+        public var disablesTraits = false
         /// Packages present in the navigator are roots of Xcode's package graph.
         public var isRoot = false
     }
 
     public var packageReferences: [PackageReference] {
         var result = projects.values.flatMap { project in
-            project.project.packages.map { PackageReference(sourceRoot: project.sourceRoot, package: $0) }
+            project.project.packages.map {
+                PackageReference(sourceRoot: project.sourceRoot, package: $0,
+                                 disablesTraits: project.xcodeProject.disablesTraits(of: $0))
+            }
         }
         // Local packages can be file references (including synchronized-folder
         // discoveries) without an entry in the project's packageReferences list.

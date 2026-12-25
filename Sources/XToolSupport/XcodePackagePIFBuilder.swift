@@ -72,9 +72,13 @@ struct XcodePackagePIFBuilder {
     }
 
     static func dependencies(references: [XcodePIFBuilder.PackageReference]) throws -> [SwiftPMDependency] {
+        let rootPaths = rootPaths(references)
         var dependencies: [String: SwiftPMDependency] = [:]
         for reference in references {
             let identity: String
+            // Like Xcode, only an explicitly empty list turns off all of a package's traits.
+            var traits = reference.package.traits.isEmpty && !reference.disablesTraits
+                ? nil : Set(reference.package.traits)
             let location: SwiftPMDependency.Location
             switch reference.package.location {
             case .local(let local):
@@ -83,6 +87,8 @@ struct XcodePackagePIFBuilder {
                     .standardizedFileURL.resolvingSymlinksInPath()
                 identity = url.lastPathComponent.lowercased()
                 location = .local(path: url.path)
+                // Root packages always get their defaults, as well as any listed traits.
+                if rootPaths.contains(url.path) { traits?.insert("default") }
             case .remote(let remote):
                 let component = (remote.repositoryURL as NSString).lastPathComponent
                 identity = (component.hasSuffix(".git") ? String(component.dropLast(4)) : component).lowercased()
@@ -91,9 +97,14 @@ struct XcodePackagePIFBuilder {
                 }
                 location = .remote(url: remote.repositoryURL, requirement: requirement(constraint))
             }
-            let dependency = SwiftPMDependency(location: location, traits: Set(reference.package.traits))
-            if let existing = dependencies[identity], existing != dependency {
-                throw Console.Error("Conflicting references for Swift package '\(identity)'.")
+            var dependency = SwiftPMDependency(location: location, traits: traits)
+            if var existing = dependencies[identity] {
+                // Like Xcode, a reference that doesn't list traits defers to one that does.
+                existing.traits = existing.traits ?? dependency.traits
+                dependency.traits = dependency.traits ?? existing.traits
+                guard existing == dependency else {
+                    throw Console.Error("Conflicting references for Swift package '\(identity)'.")
+                }
             }
             dependencies[identity] = dependency
         }
